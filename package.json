@@ -11,6 +11,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "node --env-file-if-exists=.env --import tsx --test --test-concurrency=1 --experimental-test-coverage --test-coverage-include=\"src/**/*.ts\" --test-coverage-exclude=\"src/bin/**\" --test-coverage-exclude=\"src/infrastructure/prisma/generated/**\" --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100 \"test/**/*.test.ts\"",
+    "db:generate": "prisma generate",
     "db:migrate": "prisma migrate deploy"
   },
   "dependencies": {
@@ -24,18 +25,31 @@
     "@opentelemetry/sdk-metrics": "^3.1.2",
     "@opentelemetry/sdk-trace": "^3.1.2",
     "@opentelemetry/semantic-conventions": "^1.45.0",
+    "@prisma/adapter-pg": "^7.10.1",
+    "@prisma/client": "^7.10.1",
     "jose": "^6.3.1",
+    "pg": "^8.23.1",
     "pino": "^10.4.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@types/node": "^24.19.5",
+    "@types/pg": "^8.23.1",
     "eslint": "^10.17.0",
     "prettier": "^3.10.3",
-    "prisma": "^6.19.0",
+    "prisma": "^7.10.1",
     "tsx": "^4.23.16",
     "typescript": "~6.0.3",
     "typescript-eslint": "^8.76.0"
+  },
+  "overrides": {
+    "effect": "^3.22.6"
+  },
+  "allowScripts": {
+    "esbuild": false,
+    "fsevents": false,
+    "prisma": false,
+    "@prisma/engines": true
   }
 }
