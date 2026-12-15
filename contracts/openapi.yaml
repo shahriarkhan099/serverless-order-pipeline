@@ -1,0 +1,353 @@
+openapi: 3.1.1
+info:
+  title: Order API
+  version: 1.0.0
+  license:
+    name: MIT
+    identifier: MIT
+  description: |
+    Places customer orders and reports how they settle. An order is `pending` until the inventory worker reserves its
+    stock, then settles once, as `confirmed` or `rejected`. Every change is also published as an event, described in
+    asyncapi.yaml.
+
+    Errors are RFC 9457 problem details. Responses outside the health checks carry an `X-Request-Id` header, which
+    repeats the caller's own when it is safe to log.
+
+    On AWS a web application firewall in front of the API answers `429` to an address that sends too many requests,
+    and `403` to requests that match common attack patterns, before they reach the API.
+servers:
+  - url: /
+    description: Wherever the API runs, such as the stack's ApiUrl output or http://localhost:3001 locally.
+security:
+  - bearerAuth: []
+tags:
+  - name: Orders
+    description: The caller's own orders and how they settle.
+  - name: Health
+    description: >-
+      Probes that need no token. The load balancer and ECS check liveness, so a database outage does not replace
+      healthy tasks. Readiness also checks the database.
+paths:
+  /orders:
+    post:
+      operationId: placeOrder
+      tags: [Orders]
+      summary: Place an order
+      description: A retry with the same `Idempotency-Key` returns the order it placed instead of placing another.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/RequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NewOrder"
+      responses:
+        "201":
+          description: The order is placed and pending.
+          headers:
+            Location:
+              $ref: "#/components/headers/Location"
+            X-Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Order"
+        "200":
+          description: The key already placed this order, which is returned as it is now.
+          headers:
+            Idempotent-Replayed:
+              $ref: "#/components/headers/IdempotentReplayed"
+            X-Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Order"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "413":
+          $ref: "#/components/responses/ContentTooLarge"
+        "422":
+          description: The key was already used for a different order.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        default:
+          $ref: "#/components/responses/UnexpectedError"
+  /orders/{id}:
+    get:
+      operationId: getOrder
+      tags: [Orders]
+      summary: Read an order
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: "#/components/parameters/RequestId"
+      responses:
+        "200":
+          description: The order.
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/RequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Order"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/UnexpectedError"
+  /health/live:
+    get:
+      operationId: checkLiveness
+      tags: [Health]
+      summary: Liveness probe
+      security: []
+      responses:
+        "200":
+          description: The process is serving requests.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+  /health/ready:
+    get:
+      operationId: checkReadiness
+      tags: [Health]
+      summary: Readiness probe
+      security: []
+      responses:
+        "200":
+          description: The database is reachable.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+        "503":
+          description: The database is unreachable.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: >-
+        An expiring access token for this API's audience, signed with RS256 or ES256 by the configured issuer. Its
+        subject is the customer.
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Chosen by the client and unique to each order it means to place.
+      schema:
+        type: string
+        pattern: "^[\\x21-\\x7e]{1,255}$"
+        examples: [order-1001]
+    RequestId:
+      name: X-Request-Id
+      in: header
+      required: false
+      description: The caller's id for this request. The response repeats it when it matches the pattern.
+      schema:
+        type: string
+        pattern: "^[\\w.:-]{1,128}$"
+        examples: [checkout-7f3a]
+  headers:
+    Location:
+      description: Where to read the new order.
+      required: true
+      schema:
+        type: string
+        pattern: "^/orders/[0-9a-f-]{36}$"
+    IdempotentReplayed:
+      description: Marks a response that repeats an earlier one.
+      required: true
+      schema:
+        type: string
+        const: "true"
+    RequestId:
+      description: Identifies the request in the logs. The caller's own X-Request-Id, or a new UUID.
+      required: true
+      schema:
+        type: string
+        pattern: "^[\\w.:-]{1,128}$"
+  responses:
+    BadRequest:
+      description: The body is not JSON, or a field or header is invalid.
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/RequestId"
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          examples:
+            invalidField:
+              summary: An invalid field
+              value:
+                type: about:blank
+                title: Bad Request
+                status: 400
+                detail: One or more fields are invalid.
+                errors:
+                  - detail: "Too small: expected number to be >0"
+                    pointer: "#/qty"
+    Unauthorized:
+      description: The bearer token is missing, invalid or expired.
+      headers:
+        WWW-Authenticate:
+          description: '`Bearer`, with `error="invalid_token"` when a token was presented.'
+          required: true
+          schema:
+            type: string
+        X-Request-Id:
+          $ref: "#/components/headers/RequestId"
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    NotFound:
+      description: No such order belongs to the caller. Another customer's order is reported the same way.
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/RequestId"
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    ContentTooLarge:
+      description: The body is larger than 16 KiB.
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/RequestId"
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    UnexpectedError:
+      description: The request failed on the server. What went wrong is logged, never returned.
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/RequestId"
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+  schemas:
+    NewOrder:
+      type: object
+      required: [sku, qty]
+      properties:
+        sku:
+          type: string
+          minLength: 1
+          maxLength: 80
+          description: Surrounding whitespace is removed.
+          examples: [mug]
+        qty:
+          type: integer
+          format: int32
+          minimum: 1
+          examples: [2]
+    Order:
+      type: object
+      required: [id, customerId, sku, qty, status, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        customerId:
+          type: string
+          description: The subject of the token that placed the order.
+        sku:
+          type: string
+        qty:
+          type: integer
+          format: int32
+          minimum: 1
+        status:
+          $ref: "#/components/schemas/OrderStatus"
+        rejectionReason:
+          $ref: "#/components/schemas/RejectionReason"
+        createdAt:
+          type: string
+          format: date-time
+        settledAt:
+          type: string
+          format: date-time
+          description: When the order was confirmed or rejected. Absent while it is pending.
+    OrderStatus:
+      type: string
+      enum: [pending, confirmed, rejected]
+    RejectionReason:
+      type: string
+      enum: [out_of_stock]
+      description: >-
+        Why a rejected order was rejected. This is the only reason today. A new one would be a breaking change, released
+        under a new major version of this API.
+    Problem:
+      type: object
+      description: RFC 9457 problem details. The status code identifies the problem, so `type` is about:blank.
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          format: uri-reference
+        title:
+          type: string
+          description: The status text.
+        status:
+          type: integer
+          minimum: 400
+          maximum: 599
+        detail:
+          type: string
+          description: What went wrong with this request.
+        errors:
+          type: array
+          description: Every invalid field and header.
+          items:
+            $ref: "#/components/schemas/InvalidField"
+    InvalidField:
+      type: object
+      required: [detail]
+      properties:
+        detail:
+          type: string
+        pointer:
+          type: string
+          description: A JSON Pointer to the field in the body, in URI fragment form.
+          examples: ["#/qty"]
+        header:
+          type: string
+          examples: [Idempotency-Key]
+      oneOf:
+        - required: [pointer]
+        - required: [header]
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok, unavailable]
