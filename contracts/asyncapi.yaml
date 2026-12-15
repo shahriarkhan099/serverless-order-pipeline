@@ -1,0 +1,252 @@
+asyncapi: 3.0.0
+info:
+  title: Order Events
+  version: 1.0.0
+  license:
+    name: MIT
+    url: https://spdx.org/licenses/MIT.html
+  description: |
+    Every change to an order is published from a transactional outbox as a CloudEvent 1.0 in structured JSON mode.
+    Delivery is at least once, so consumers deduplicate on `source` and `id`.
+defaultContentType: application/cloudevents+json
+servers:
+  production:
+    host: "{broker}"
+    protocol: kafka-secure
+    description: The production cluster. Locally, docker compose runs a plaintext broker on 127.0.0.1:9092 instead.
+    variables:
+      broker:
+        description: Any of the cluster's bootstrap brokers, as listed in KAFKA_BROKERS.
+    security:
+      - $ref: "#/components/securitySchemes/saslScram"
+channels:
+  orderEvents:
+    address: orders.events
+    description: Keyed by order id, so each order's events are consumed in the order they happened.
+    messages:
+      orderPlaced:
+        $ref: "#/components/messages/orderPlaced"
+      orderConfirmed:
+        $ref: "#/components/messages/orderConfirmed"
+      orderRejected:
+        $ref: "#/components/messages/orderRejected"
+operations:
+  publishOrderEvents:
+    action: send
+    channel:
+      $ref: "#/channels/orderEvents"
+    summary: The outbox relay publishes each committed change.
+    messages:
+      - $ref: "#/channels/orderEvents/messages/orderPlaced"
+      - $ref: "#/channels/orderEvents/messages/orderConfirmed"
+      - $ref: "#/channels/orderEvents/messages/orderRejected"
+  reserveStock:
+    action: receive
+    channel:
+      $ref: "#/channels/orderEvents"
+    summary: Stock is reserved for each placed order, which is then confirmed or rejected.
+    description: >-
+      On AWS an EventBridge Pipe consumes the topic as the group `<stack name>-inventory-reservation` and hands
+      order.placed events to the reservation function. Elsewhere the inventory worker consumes it as `KAFKA_GROUP_ID`,
+      `inventory-reservation` by default.
+    bindings:
+      kafka:
+        groupId:
+          type: string
+          pattern: "^(.+-)?inventory-reservation$"
+        bindingVersion: 0.5.0
+    messages:
+      - $ref: "#/channels/orderEvents/messages/orderPlaced"
+components:
+  securitySchemes:
+    saslScram:
+      type: scramSha512
+      description: In AWS the pipe and the outbox relay each read their username and password from Secrets Manager.
+  messages:
+    orderPlaced:
+      name: order.placed
+      title: Order placed
+      summary: A customer placed an order. It stays pending until its stock is reserved.
+      traits:
+        - $ref: "#/components/messageTraits/orderEvent"
+      payload:
+        $ref: "#/components/schemas/OrderPlaced"
+      examples:
+        - name: placed
+          headers:
+            content-type: application/cloudevents+json
+          payload:
+            specversion: "1.0"
+            id: 0193c6a2-8e20-7b11-a7c5-6d2f0e4b9a13
+            source: /order-pipeline
+            type: order.placed
+            subject: 0193c6a2-8e1f-7c4e-9a52-3c1d7f0b5e21
+            time: "2026-12-15T09:30:00.000Z"
+            datacontenttype: application/json
+            data:
+              orderId: 0193c6a2-8e1f-7c4e-9a52-3c1d7f0b5e21
+              customerId: customer-1
+              sku: mug
+              qty: 2
+            traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01
+    orderConfirmed:
+      name: order.confirmed
+      title: Order confirmed
+      summary: Stock was reserved for the order.
+      traits:
+        - $ref: "#/components/messageTraits/orderEvent"
+      payload:
+        $ref: "#/components/schemas/OrderConfirmed"
+      examples:
+        - name: confirmed
+          headers:
+            content-type: application/cloudevents+json
+          payload:
+            specversion: "1.0"
+            id: 0193c6a2-9b44-7d08-b1e3-2a6c4f8d0e57
+            source: /order-pipeline
+            type: order.confirmed
+            subject: 0193c6a2-8e1f-7c4e-9a52-3c1d7f0b5e21
+            time: "2026-12-15T09:30:01.250Z"
+            datacontenttype: application/json
+            data:
+              orderId: 0193c6a2-8e1f-7c4e-9a52-3c1d7f0b5e21
+              customerId: customer-1
+              sku: mug
+              qty: 2
+    orderRejected:
+      name: order.rejected
+      title: Order rejected
+      summary: The order could not be fulfilled.
+      traits:
+        - $ref: "#/components/messageTraits/orderEvent"
+      payload:
+        $ref: "#/components/schemas/OrderRejected"
+      examples:
+        - name: outOfStock
+          headers:
+            content-type: application/cloudevents+json
+          payload:
+            specversion: "1.0"
+            id: 0193c6a3-04c1-7a2e-8f6d-91b5e3c7a204
+            source: /order-pipeline
+            type: order.rejected
+            subject: 0193c6a2-f7d0-7e35-a4b8-5c0e2d9f6a18
+            time: "2026-12-15T09:31:12.008Z"
+            datacontenttype: application/json
+            data:
+              orderId: 0193c6a2-f7d0-7e35-a4b8-5c0e2d9f6a18
+              customerId: customer-2
+              sku: lamp
+              qty: 40
+              reason: out_of_stock
+  messageTraits:
+    orderEvent:
+      contentType: application/cloudevents+json
+      headers:
+        type: object
+        required: [content-type]
+        properties:
+          content-type:
+            type: string
+            const: application/cloudevents+json
+      bindings:
+        kafka:
+          key:
+            type: string
+            format: uuid
+            description: The order id, which keeps each order's events on one partition.
+          bindingVersion: 0.5.0
+  schemas:
+    CloudEvent:
+      type: object
+      description: The CloudEvents 1.0 envelope.
+      required: [specversion, id, source, type, subject, time, datacontenttype, data]
+      properties:
+        specversion:
+          type: string
+          const: "1.0"
+        id:
+          type: string
+          format: uuid
+          description: Unique for this source. A redelivered event keeps its id.
+        source:
+          type: string
+          const: /order-pipeline
+        type:
+          type: string
+        subject:
+          type: string
+          format: uuid
+          description: The order id.
+        time:
+          type: string
+          format: date-time
+          description: When the change was committed.
+        datacontenttype:
+          type: string
+          const: application/json
+        data:
+          type: object
+        traceparent:
+          type: string
+          pattern: "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$"
+          description: The W3C trace context of the change, from the CloudEvents distributed tracing extension.
+        tracestate:
+          type: string
+    OrderData:
+      type: object
+      description: The order as it was when the event happened, so consumers never have to call back for it.
+      required: [orderId, customerId, sku, qty]
+      properties:
+        orderId:
+          type: string
+          format: uuid
+        customerId:
+          type: string
+          minLength: 1
+        sku:
+          type: string
+          minLength: 1
+        qty:
+          type: integer
+          minimum: 1
+    OrderRejectedData:
+      allOf:
+        - $ref: "#/components/schemas/OrderData"
+        - type: object
+          required: [reason]
+          properties:
+            reason:
+              type: string
+              enum: [out_of_stock]
+              description: >-
+                The only reason today. A new one would be a breaking change, released under a new major version of
+                this contract.
+    OrderPlaced:
+      allOf:
+        - $ref: "#/components/schemas/CloudEvent"
+        - type: object
+          properties:
+            type:
+              const: order.placed
+            data:
+              $ref: "#/components/schemas/OrderData"
+    OrderConfirmed:
+      allOf:
+        - $ref: "#/components/schemas/CloudEvent"
+        - type: object
+          properties:
+            type:
+              const: order.confirmed
+            data:
+              $ref: "#/components/schemas/OrderData"
+    OrderRejected:
+      allOf:
+        - $ref: "#/components/schemas/CloudEvent"
+        - type: object
+          properties:
+            type:
+              const: order.rejected
+            data:
+              $ref: "#/components/schemas/OrderRejectedData"
