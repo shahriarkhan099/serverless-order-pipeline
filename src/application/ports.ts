@@ -54,6 +54,11 @@ export interface Outbox {
   backlog(): Promise<OutboxBacklog>;
 }
 
+/** The event itself can never be published, such as one larger than the broker accepts. Retrying does not help. */
+export class UnpublishableEventError extends Error {
+  override readonly name = "UnpublishableEventError";
+}
+
 export interface EventPublisher {
   /** Publishes the events in order. Throws UnpublishableEventError when one of them can never be published. */
   publish(events: readonly OutboxEvent[]): Promise<void>;
