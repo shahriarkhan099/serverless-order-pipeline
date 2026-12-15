@@ -78,6 +78,10 @@ Parameters:
     Default: 1000
     MinValue: 10
     Description: The firewall answers 429 to an address that sends more requests than this in five minutes.
+  AlarmEmail:
+    Type: String
+    Default: ""
+    Description: Optional address subscribed to the alarm topic. It must confirm the subscription.
   DatabaseCaFile:
     Type: String
     Default: ""
@@ -92,6 +96,7 @@ Parameters:
       spans to X-Ray.
 
 Conditions:
+  HasAlarmEmail: !Not [!Equals [!Ref AlarmEmail, ""]]
   HasDatabaseCa: !Not [!Equals [!Ref DatabaseCaFile, ""]]
   TracesReservations: !Not [!Equals [!Ref AdotLayerArn, ""]]
 
@@ -291,6 +296,157 @@ Resources:
             ScalingConfig:
               MaximumConcurrency: !Ref MaxConcurrency
 
+  # CloudWatch and EventBridge cannot use the AWS managed SNS key, so the topic has a key of its own.
+  AlarmKey:
+    Type: AWS::KMS::Key
+    Properties:
+      Description: Encrypts the alarm topic.
+      EnableKeyRotation: true
+      KeyPolicy:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:root
+            Action: kms:*
+            Resource: "*"
+          - Effect: Allow
+            Principal:
+              Service:
+                - cloudwatch.amazonaws.com
+                - events.amazonaws.com
+            Action:
+              - kms:Decrypt
+              - kms:GenerateDataKey*
+            Resource: "*"
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+
+  AlarmTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub ${AWS::StackName}-alarms
+      KmsMasterKeyId: !Ref AlarmKey
+
+  AlarmTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics:
+        - !Ref AlarmTopic
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: cloudwatch.amazonaws.com
+            Action: sns:Publish
+            Resource: !Ref AlarmTopic
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+          - Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action: sns:Publish
+            Resource: !Ref AlarmTopic
+            Condition:
+              ArnEquals:
+                aws:SourceArn: !GetAtt TaskFailureRule.Arn
+
+  AlarmEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasAlarmEmail
+    Properties:
+      TopicArn: !Ref AlarmTopic
+      Protocol: email
+      Endpoint: !Ref AlarmEmail
+
+  DeadLetterAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${AWS::StackName}-reservation-dlq-not-empty
+      AlarmDescription: Order events failed reservation five times and are waiting in the dead-letter queue.
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt ReservationDeadLetterQueue.QueueName
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
+
+  ReservationQueueAgeAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${AWS::StackName}-reservation-queue-behind
+      AlarmDescription: The oldest order event has waited over 15 minutes for a reservation.
+      Namespace: AWS/SQS
+      MetricName: ApproximateAgeOfOldestMessage
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt ReservationQueue.QueueName
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 2
+      Threshold: 900
+      ComparisonOperator: GreaterThanThreshold
+      # SQS stops reporting for a queue that stays empty.
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
+
+  ReservationErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${AWS::StackName}-reservation-function-errors
+      AlarmDescription: >-
+        The reservation function failed as a whole, such as at startup or by timing out. Failed records alone are
+        counted by the failed-reservations alarm.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref ReservationFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
+
+  # The function writes this metric as embedded metric format, with Powertools' service dimension.
+  FailedReservationsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${AWS::StackName}-reservations-failing
+      AlarmDescription: >-
+        Ten or more reservations failed in five minutes. They are retried, but a failure that persists ends in the
+        dead-letter queue.
+      Namespace: OrderPipeline
+      MetricName: inventory.reservations
+      Dimensions:
+        - Name: service
+          Value: inventory-reservation
+        - Name: result
+          Value: failed
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 10
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      # Only failures are written with result=failed, so no data means none failed.
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
+
   Cluster:
     Type: AWS::ECS::Cluster
     Properties:
@@ -312,7 +468,7 @@ Resources:
       RetentionInDays: 30
 
   # The collector only listens inside the task, where the services send OTLP to it. Each metric becomes a CloudWatch
-  # metric with exactly the dimensions declared here.
+  # metric with exactly the dimensions declared here, so the alarms below can name them.
   CollectorConfig:
     Type: AWS::SSM::Parameter
     Properties:
@@ -741,6 +897,28 @@ Resources:
         ScaleInCooldown: 300
         ScaleOutCooldown: 60
 
+  ApiErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${AWS::StackName}-api-5xx
+      AlarmDescription: The API answered with server errors in three of the last five minutes.
+      Namespace: AWS/ApplicationELB
+      MetricName: HTTPCode_Target_5XX_Count
+      Dimensions:
+        - Name: LoadBalancer
+          Value: !GetAtt LoadBalancer.LoadBalancerFullName
+        - Name: TargetGroup
+          Value: !GetAtt ApiTargetGroup.TargetGroupFullName
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 5
+      DatapointsToAlarm: 3
+      Threshold: 5
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
+
   RelayTaskDefinition:
     Type: AWS::ECS::TaskDefinition
     Properties:
@@ -822,6 +1000,50 @@ Resources:
           AssignPublicIp: DISABLED
           Subnets: !Ref SubnetIds
           SecurityGroups: !Ref SecurityGroupIds
+
+  # The relay records this gauge on every pass and exports it as a delta, so a relay that is down or stuck stops
+  # reporting, and missing data alarms like a backlog does.
+  OutboxBehindAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${AWS::StackName}-outbox-behind
+      AlarmDescription: >-
+        The oldest unpublished outbox event is over five minutes old, or the relay stopped reporting. Events are
+        not reaching Kafka.
+      Namespace: OrderPipeline
+      MetricName: outbox.oldest_pending.age
+      Dimensions:
+        - Name: service.name
+          Value: order-outbox-relay
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 2
+      DatapointsToAlarm: 2
+      Threshold: 300
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: breaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
+
+  ParkedOutboxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub ${AWS::StackName}-outbox-parked
+      AlarmDescription: Outbox events that can never be published are parked. See the runbook to inspect and requeue them.
+      Namespace: OrderPipeline
+      MetricName: outbox.parked
+      Dimensions:
+        - Name: service.name
+          Value: order-outbox-relay
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      # A relay that stops reporting already raises the outbox-behind alarm.
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlarmTopic]
+      OKActions: [!Ref AlarmTopic]
 
   MigrationTaskDefinition:
     Type: AWS::ECS::TaskDefinition
@@ -937,6 +1159,34 @@ Resources:
               Subnets: !Ref SubnetIds
               SecurityGroups: !Ref SecurityGroupIds
 
+  # One-off tasks report nothing a metric alarm could watch, so a failed run reaches the alarm topic directly.
+  TaskFailureRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: A prune or migration task stopped with a non-zero exit code, or never started.
+      EventPattern:
+        source: [aws.ecs]
+        detail-type: [ECS Task State Change]
+        detail:
+          clusterArn: [!GetAtt Cluster.Arn]
+          lastStatus: [STOPPED]
+          group:
+            - !Sub family:${AWS::StackName}-prune
+            - !Sub family:${AWS::StackName}-migrate
+          $or:
+            - containers:
+                exitCode: [{ anything-but: 0 }]
+            - stopCode: [TaskFailedToStart]
+      Targets:
+        - Id: alarm-topic
+          Arn: !Ref AlarmTopic
+          InputTransformer:
+            InputPathsMap:
+              group: $.detail.group
+              task: $.detail.taskArn
+              reason: $.detail.stoppedReason
+            InputTemplate: '"<group> task <task> failed: <reason>"'
+
 Outputs:
   ApiUrl:
     Value: !Sub https://${DomainName}
@@ -956,6 +1206,8 @@ Outputs:
   TaskSecurityGroupIds:
     Description: Security groups for one-off tasks, such as the migration.
     Value: !Join [",", !Ref SecurityGroupIds]
+  AlarmTopicArn:
+    Value: !Ref AlarmTopic
   ReservationQueueUrl:
     Value: !Ref ReservationQueue
   DeadLetterQueueUrl:
