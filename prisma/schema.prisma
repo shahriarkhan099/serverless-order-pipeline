@@ -11,22 +11,25 @@ datasource db {
 }
 
 model Order {
-  id             String   @id
+  id             String   @id @default(uuid(7)) @db.Uuid
+  customerId     String   @map("customer_id")
   sku            String
   qty            Int
-  idempotencyKey String   @unique @map("idempotency_key")
-  createdAt      DateTime @default(now()) @map("created_at")
+  idempotencyKey String   @map("idempotency_key")
+  requestHash    String   @map("request_hash")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
+  @@unique([customerId, idempotencyKey], name: "idempotency", map: "orders_customer_idempotency_key")
   @@map("orders")
 }
 
 model Outbox {
-  id          BigInt    @id @default(autoincrement())
-  aggregateId String    @map("aggregate_id")
+  id          String    @id @default(uuid(7)) @db.Uuid
+  aggregateId String    @map("aggregate_id") @db.Uuid
   type        String
   payload     Json
-  createdAt   DateTime  @default(now()) @map("created_at")
-  publishedAt DateTime? @map("published_at")
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  publishedAt DateTime? @map("published_at") @db.Timestamptz(3)
 
   @@index([publishedAt, id])
   @@map("outbox")
