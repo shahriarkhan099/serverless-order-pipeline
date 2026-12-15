@@ -42,7 +42,10 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm audit signatures
+      - run: npm run db:generate
       - run: npm run db:migrate
+      - name: Check the schema matches the migrations
+        run: npx prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --exit-code
       - run: npm run lint
       - run: npm run format:check
       - run: npm run typecheck

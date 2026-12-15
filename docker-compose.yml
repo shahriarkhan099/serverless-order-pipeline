@@ -4,11 +4,11 @@ services:
     environment:
       POSTGRES_USER: app
       POSTGRES_PASSWORD: app
-      POSTGRES_DB: orders
+      POSTGRES_DB: orders_test
     ports:
       - "54329:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U app -d orders"]
+      test: ["CMD-SHELL", "pg_isready -U app -d orders_test"]
       interval: 5s
       timeout: 3s
       retries: 10
