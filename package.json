@@ -16,6 +16,8 @@
   },
   "dependencies": {
     "@aws-lambda-powertools/metrics": "^2.37.0",
+    "@aws-sdk/client-dynamodb": "^3.1189.0",
+    "@aws-sdk/lib-dynamodb": "^3.1189.0",
     "@confluentinc/kafka-javascript": "^1.11.1",
     "@opentelemetry/api": "^1.10.0",
     "@opentelemetry/context-async-hooks": "^3.1.2",
