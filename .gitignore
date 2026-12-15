@@ -3,4 +3,5 @@ dist
 coverage
 .env
 .DS_Store
+.aws-sam
 src/infrastructure/prisma/generated
