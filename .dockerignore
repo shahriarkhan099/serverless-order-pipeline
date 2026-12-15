@@ -1,4 +1,12 @@
+.git
+.github
+.env
+.env.*
+.aws-sam
 node_modules
 dist
-.env
-.git
+coverage
+test
+infra
+*.md
+src/infrastructure/prisma/generated
