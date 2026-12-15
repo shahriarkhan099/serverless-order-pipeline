@@ -58,6 +58,12 @@ services:
         "1",
       ]
 
+  # Local stand-in for the identity provider. Any client id gets a token whose subject is that id.
+  identity:
+    image: ghcr.io/navikt/mock-oauth2-server:8.1.0
+    ports:
+      - "8090:8080"
+
   dynamodb:
     image: amazon/dynamodb-local:3.3.2
     command: ["-jar", "DynamoDBLocal.jar", "-inMemory", "-sharedDb"]

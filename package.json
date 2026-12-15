@@ -30,13 +30,16 @@
     "@opentelemetry/semantic-conventions": "^1.45.0",
     "@prisma/adapter-pg": "^7.10.1",
     "@prisma/client": "^7.10.1",
+    "express": "^5.3.0",
     "jose": "^6.3.1",
     "pg": "^8.23.1",
     "pino": "^10.4.0",
+    "pino-http": "^11.0.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@types/express": "^5.0.6",
     "@types/node": "^24.19.5",
     "@types/pg": "^8.23.1",
     "eslint": "^10.17.0",
