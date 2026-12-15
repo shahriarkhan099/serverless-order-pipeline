@@ -10,14 +10,27 @@ datasource db {
   provider = "postgresql"
 }
 
+enum OrderStatus {
+  pending
+  confirmed
+  rejected
+}
+
+enum RejectionReason {
+  out_of_stock
+}
+
 model Order {
-  id             String   @id @default(uuid(7)) @db.Uuid
-  customerId     String   @map("customer_id")
-  sku            String
-  qty            Int
-  idempotencyKey String   @map("idempotency_key")
-  requestHash    String   @map("request_hash")
-  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  id              String           @id @default(uuid(7)) @db.Uuid
+  customerId      String           @map("customer_id")
+  sku             String
+  qty             Int
+  status          OrderStatus      @default(pending)
+  rejectionReason RejectionReason? @map("rejection_reason")
+  idempotencyKey  String           @map("idempotency_key")
+  requestHash     String           @map("request_hash")
+  createdAt       DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  settledAt       DateTime?        @map("settled_at") @db.Timestamptz(3)
 
   @@unique([customerId, idempotencyKey], name: "idempotency", map: "orders_customer_idempotency_key")
   @@map("orders")
