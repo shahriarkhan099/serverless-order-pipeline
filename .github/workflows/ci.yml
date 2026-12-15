@@ -88,3 +88,30 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+
+  docker:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker build --target runtime -t serverless-order-pipeline .
+      - run: docker build --target migrate -t serverless-order-pipeline:migrate .
+      - name: Load the Kafka native binding
+        run: docker run --rm serverless-order-pipeline --input-type=module -e "await import('@confluentinc/kafka-javascript')"
+      - name: Boot the API read-only and probe it
+        run: |
+          docker run --detach --name api --read-only --publish 3001:3001 \
+            --env DATABASE_URL="postgresql://app:app@127.0.0.1:5432/app?sslmode=verify-full" \
+            --env AUTH_ISSUER=https://identity.example.com/ \
+            --env AUTH_AUDIENCE=order-api \
+            --env AUTH_JWKS_URL=https://identity.example.com/jwks \
+            serverless-order-pipeline
+          curl --fail --silent --show-error --retry 10 --retry-all-errors --retry-delay 1 http://localhost:3001/health/live || { docker logs api; exit 1; }
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: serverless-order-pipeline
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
