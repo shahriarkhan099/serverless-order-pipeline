@@ -30,6 +30,10 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      dynamodb:
+        image: amazon/dynamodb-local:3.3.2
+        ports:
+          - 8000:8000
       kafka:
         image: apache/kafka:4.3.1
         ports:
@@ -56,6 +60,10 @@ jobs:
     env:
       DATABASE_URL: postgresql://postgres:postgres@localhost:5432/orders_test
       KAFKA_BROKERS: localhost:9092
+      DYNAMODB_ENDPOINT: http://localhost:8000
+      AWS_REGION: eu-west-1
+      AWS_ACCESS_KEY_ID: local
+      AWS_SECRET_ACCESS_KEY: local
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
