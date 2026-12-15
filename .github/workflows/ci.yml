@@ -115,3 +115,21 @@ jobs:
           severity: CRITICAL,HIGH
           ignore-unfixed: true
           exit-code: "1"
+
+  infra:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run db:generate
+      - name: Use the locked esbuild for sam build
+        run: echo "$PWD/node_modules/.bin" >> "$GITHUB_PATH"
+      - run: pipx run --spec aws-sam-cli==1.174.1 sam validate --lint --template infra/template.yaml --region eu-west-1
+      - run: pipx run --spec aws-sam-cli==1.174.1 sam build --template infra/template.yaml
