@@ -6,13 +6,20 @@
     "node": ">=24"
   },
   "scripts": {
+    "dev": "tsx watch --env-file-if-exists=.env src/bin/api.ts",
+    "start:outbox-relay": "tsx --env-file-if-exists=.env src/bin/outbox-relay.ts",
+    "start:inventory-worker": "tsx --env-file-if-exists=.env src/bin/inventory-worker.ts",
+    "inventory:restock": "tsx --env-file-if-exists=.env src/bin/restock.ts",
+    "build": "prisma generate && tsx scripts/bundle.ts",
     "typecheck": "tsc",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "node --env-file-if-exists=.env --import tsx --test --test-concurrency=1 --experimental-test-coverage --test-coverage-include=\"src/**/*.ts\" --test-coverage-exclude=\"src/bin/**\" --test-coverage-exclude=\"src/infrastructure/prisma/generated/**\" --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100 \"test/**/*.test.ts\"",
+    "test:unit": "node --import tsx --test \"test/unit/**/*.test.ts\"",
     "db:generate": "prisma generate",
-    "db:migrate": "prisma migrate deploy"
+    "db:migrate": "prisma migrate deploy",
+    "db:prune": "tsx --env-file-if-exists=.env src/bin/prune.ts"
   },
   "dependencies": {
     "@aws-lambda-powertools/metrics": "^2.37.0",
@@ -44,6 +51,7 @@
     "@types/express": "^5.0.6",
     "@types/node": "^24.19.5",
     "@types/pg": "^8.23.1",
+    "esbuild": "^0.28.2",
     "eslint": "^10.17.0",
     "prettier": "^3.10.3",
     "prisma": "^7.10.1",
