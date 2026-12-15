@@ -43,6 +43,8 @@ model Outbox {
   payload     Json
   createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   publishedAt DateTime? @map("published_at") @db.Timestamptz(3)
+  traceparent String?
+  tracestate  String?
 
   @@index([publishedAt, id])
   @@map("outbox")
