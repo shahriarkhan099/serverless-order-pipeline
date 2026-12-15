@@ -6,24 +6,17 @@
     "node": ">=24"
   },
   "scripts": {
-    "dev": "tsx src/main.ts",
-    "publish": "tsx src/publish-main.ts",
-    "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test --test-concurrency=1 --experimental-test-coverage --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100 --test-coverage-include='src/**/*.ts' test/*.test.ts",
+    "typecheck": "tsc",
+    "test": "node --env-file-if-exists=.env --import tsx --test --test-concurrency=1 --experimental-test-coverage --test-coverage-include=\"src/**/*.ts\" --test-coverage-exclude=\"src/bin/**\" --test-coverage-exclude=\"src/infrastructure/prisma/generated/**\" --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100 \"test/**/*.test.ts\"",
     "db:migrate": "prisma migrate deploy"
   },
   "dependencies": {
-    "@aws-sdk/client-dynamodb": "^3.1170.0",
-    "@prisma/client": "^6.19.0",
-    "dotenv": "^16.4.7",
-    "express": "^4.21.2",
-    "kafkajs": "^2.2.4"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/express": "^4.17.21",
-    "@types/node": "^22.13.10",
+    "@types/node": "^24.19.5",
     "prisma": "^6.19.0",
-    "tsx": "^4.19.3",
-    "typescript": "^5.8.2"
+    "tsx": "^4.23.16",
+    "typescript": "~6.0.3"
   }
 }
