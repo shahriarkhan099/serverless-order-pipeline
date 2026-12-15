@@ -13,6 +13,7 @@
     "build": "prisma generate && tsx scripts/bundle.ts",
     "typecheck": "tsc",
     "lint": "eslint .",
+    "lint:contracts": "redocly lint contracts/openapi.yaml contracts/asyncapi.yaml",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "node --env-file-if-exists=.env --import tsx --test --test-concurrency=1 --experimental-test-coverage --test-coverage-include=\"src/**/*.ts\" --test-coverage-exclude=\"src/bin/**\" --test-coverage-exclude=\"src/infrastructure/prisma/generated/**\" --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100 \"test/**/*.test.ts\"",
@@ -47,6 +48,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@redocly/cli": "^2.88.0",
     "@types/aws-lambda": "^8.10.165",
     "@types/express": "^5.0.6",
     "@types/node": "^24.19.5",
