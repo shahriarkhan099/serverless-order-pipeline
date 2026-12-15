@@ -1,67 +1,250 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
-Description: Order side effects. The Express API stays a long-running process.
+Description: >-
+  Stock reservation for placed orders (Kafka -> EventBridge Pipe -> SQS -> Lambda -> DynamoDB, Postgres).
 
 Parameters:
-  EffectTableName:
+  KafkaBootstrapServer:
     Type: String
-    Default: order-effects
+    Description: One broker as host:port. The pipe discovers the rest of the cluster from it.
+  KafkaSecretArn:
+    Type: String
+    Description: Secrets Manager secret with the SASL/SCRAM-SHA-512 "username" and "password" for the pipe.
+  DatabaseSecretArn:
+    Type: String
+    Description: Secrets Manager secret whose JSON has the Postgres connection string under "url".
+  SubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: >-
+      Private subnets for the function and the pipe. They reach Postgres, the Kafka brokers and DynamoDB, through a
+      NAT gateway or the matching VPC endpoints.
+  SecurityGroupIds:
+    Type: List<AWS::EC2::SecurityGroup::Id>
+    Description: Groups that Postgres and Kafka already admit.
+  MaxConcurrency:
+    Type: Number
+    Default: 10
+    MinValue: 2
+    Description: Caps concurrent invocations so the database connection count stays bounded.
+  DatabaseCaFile:
+    Type: String
+    Default: ""
+    Description: >-
+      Optional path to a PEM bundle, inside the function, that signs the Postgres server certificate.
+      Needed for a private CA such as Amazon RDS's. Empty trusts Node's bundled public CAs.
+  AdotLayerArn:
+    Type: String
+    Default: ""
+    Description: >-
+      Optional AWS Distro for OpenTelemetry Node.js layer for arm64. When set, the reservation function sends its
+      spans to X-Ray.
+
+Conditions:
+  HasDatabaseCa: !Not [!Equals [!Ref DatabaseCaFile, ""]]
+  TracesReservations: !Not [!Equals [!Ref AdotLayerArn, ""]]
 
 Resources:
-  EffectTable:
+  StockTable:
     Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
     Properties:
-      TableName: !Ref EffectTableName
+      TableName: !Sub ${AWS::StackName}-stock
       BillingMode: PAY_PER_REQUEST
       AttributeDefinitions:
-        - AttributeName: eventId
+        - AttributeName: sku
           AttributeType: S
       KeySchema:
-        - AttributeName: eventId
+        - AttributeName: sku
           KeyType: HASH
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+      DeletionProtectionEnabled: true
 
-  OrderFailedQueue:
+  ReservationsTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: !Sub ${AWS::StackName}-reservations
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: orderId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: orderId
+          KeyType: HASH
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+      DeletionProtectionEnabled: true
+
+  ReservationDeadLetterQueue:
     Type: AWS::SQS::Queue
     Properties:
-      QueueName: order-failed
+      QueueName: !Sub ${AWS::StackName}-reservation-dlq
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
 
-  OrderWorkDeadLetter:
+  ReservationQueue:
     Type: AWS::SQS::Queue
     Properties:
-      QueueName: order-work-dlq
-
-  OrderWorkQueue:
-    Type: AWS::SQS::Queue
-    Properties:
-      QueueName: order-work
+      QueueName: !Sub ${AWS::StackName}-reservation
+      VisibilityTimeout: 180
+      SqsManagedSseEnabled: true
       RedrivePolicy:
-        deadLetterTargetArn: !GetAtt OrderWorkDeadLetter.Arn
+        deadLetterTargetArn: !GetAtt ReservationDeadLetterQueue.Arn
         maxReceiveCount: 5
 
-  OrderWorkFunction:
+  OrdersPipeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: pipes.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: orders-pipe
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref KafkaSecretArn
+              - Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !GetAtt ReservationQueue.Arn
+              - Effect: Allow
+                Action:
+                  - ec2:CreateNetworkInterface
+                  - ec2:DeleteNetworkInterface
+                  - ec2:DescribeNetworkInterfaces
+                  - ec2:DescribeSecurityGroups
+                  - ec2:DescribeSubnets
+                  - ec2:DescribeVpcs
+                Resource: "*"
+
+  # The CloudEvent is the Kafka record value; the filter drops other event types before they cost an invocation.
+  # A new pipe starts from the oldest retained record, so no order is left without a reservation.
+  OrdersPipe:
+    Type: AWS::Pipes::Pipe
+    Properties:
+      Name: !Sub ${AWS::StackName}-orders
+      RoleArn: !GetAtt OrdersPipeRole.Arn
+      Source: !Sub smk://${KafkaBootstrapServer}
+      SourceParameters:
+        SelfManagedKafkaParameters:
+          TopicName: orders.events
+          ConsumerGroupID: !Sub ${AWS::StackName}-inventory-reservation
+          StartingPosition: TRIM_HORIZON
+          BatchSize: 10
+          MaximumBatchingWindowInSeconds: 1
+          Credentials:
+            SaslScram512Auth: !Ref KafkaSecretArn
+          Vpc:
+            Subnets: !Ref SubnetIds
+            SecurityGroup: !Ref SecurityGroupIds
+        FilterCriteria:
+          Filters:
+            - Pattern: '{"value":{"type":["order.placed"]}}'
+      Target: !GetAtt ReservationQueue.Arn
+      TargetParameters:
+        InputTemplate: "<$.value>"
+
+  ReservationLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${AWS::StackName}-reservation
+      RetentionInDays: 30
+
+  ReservationFunction:
     Type: AWS::Serverless::Function
     Metadata:
       BuildMethod: esbuild
       BuildProperties:
-        Target: es2022
+        Format: esm
+        Target: node24
         Sourcemap: true
+        OutExtension:
+          - .js=.mjs
+        Banner:
+          - js=import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);
         EntryPoints:
-          - src/interfaces/lambda/entry.ts
+          - src/bin/lambda/reservation.ts
     Properties:
-      FunctionName: order-work
-      Runtime: nodejs22.x
-      Handler: entry.handler
+      FunctionName: !Sub ${AWS::StackName}-reservation
+      CodeUri: ../
+      Handler: reservation.handler
+      Runtime: nodejs24.x
+      Architectures:
+        - arm64
+      MemorySize: 256
       Timeout: 30
+      LoggingConfig:
+        LogGroup: !Ref ReservationLogGroup
+      # The layer's wrapper registers a tracer provider before the handler loads, and the handler's spans use it.
+      Layers: !If [TracesReservations, [!Ref AdotLayerArn], !Ref AWS::NoValue]
+      Tracing: !If [TracesReservations, Active, !Ref AWS::NoValue]
+      VpcConfig:
+        SubnetIds: !Ref SubnetIds
+        SecurityGroupIds: !Ref SecurityGroupIds
       Environment:
         Variables:
-          EFFECT_TABLE: !Ref EffectTable
+          NODE_ENV: production
+          NODE_OPTIONS: --enable-source-maps
+          DATABASE_SECRET_ARN: !Ref DatabaseSecretArn
+          DATABASE_POOL_MAX: "2"
+          DATABASE_CA_FILE: !If [HasDatabaseCa, !Ref DatabaseCaFile, !Ref AWS::NoValue]
+          STOCK_TABLE: !Ref StockTable
+          RESERVATIONS_TABLE: !Ref ReservationsTable
+          AWS_LAMBDA_EXEC_WRAPPER: !If [TracesReservations, /opt/otel-handler, !Ref AWS::NoValue]
+      # A reservation decrements stock and records the outcome; nothing reads, deletes or scans either table.
       Policies:
-        - DynamoDBCrudPolicy:
-            TableName: !Ref EffectTable
+        - AWSSecretsManagerGetSecretValuePolicy:
+            SecretArn: !Ref DatabaseSecretArn
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:UpdateItem
+              Resource: !GetAtt StockTable.Arn
+            - Effect: Allow
+              Action: dynamodb:PutItem
+              Resource: !GetAtt ReservationsTable.Arn
+        - !If
+          - TracesReservations
+          - Statement:
+              - Effect: Allow
+                Action:
+                  - xray:PutTraceSegments
+                  - xray:PutTelemetryRecords
+                Resource: "*"
+          - !Ref AWS::NoValue
       Events:
-        WorkQueue:
+        Reservations:
           Type: SQS
           Properties:
-            Queue: !GetAtt OrderWorkQueue.Arn
+            Queue: !GetAtt ReservationQueue.Arn
+            BatchSize: 10
+            MaximumBatchingWindowInSeconds: 1
             FunctionResponseTypes:
               - ReportBatchItemFailures
+            ScalingConfig:
+              MaximumConcurrency: !Ref MaxConcurrency
+
+Outputs:
+  ReservationQueueUrl:
+    Value: !Ref ReservationQueue
+  DeadLetterQueueUrl:
+    Value: !Ref ReservationDeadLetterQueue
+  StockTableName:
+    Value: !Ref StockTable
+  ReservationsTableName:
+    Value: !Ref ReservationsTable
