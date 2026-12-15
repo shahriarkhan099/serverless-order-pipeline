@@ -1045,6 +1045,8 @@ Resources:
       AlarmActions: [!Ref AlarmTopic]
       OKActions: [!Ref AlarmTopic]
 
+  # The deploy workflow registers a revision of this family with the release's image and runs it before the stack
+  # update, so the schema is ready before any new code runs.
   MigrationTaskDefinition:
     Type: AWS::ECS::TaskDefinition
     Properties:
