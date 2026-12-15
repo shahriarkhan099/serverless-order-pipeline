@@ -181,11 +181,11 @@ sam deploy --guided
 
 ## What a failure looks like
 
-| Failure | What the code does |
-| --- | --- |
-| Quantity below 1, empty sku, sku over 80 | 400, nothing written |
-| Crash inside the order transaction | order and outbox both gone |
-| Broker down during publish | row stays unpublished, the error propagates |
+| Failure                                  | What the code does                                   |
+| ---------------------------------------- | ---------------------------------------------------- |
+| Quantity below 1, empty sku, sku over 80 | 400, nothing written                                 |
+| Crash inside the order transaction       | order and outbox both gone                           |
+| Broker down during publish               | row stays unpublished, the error propagates          |
 | Same event delivered twice to the worker | second claim returns false, side effect does not run |
-| Side effect throws | message id is a batch item failure and SQS retries |
-| Receive count above 5 | message is eligible for `order-work-dlq` |
+| Side effect throws                       | message id is a batch item failure and SQS retries   |
+| Receive count above 5                    | message is eligible for `order-work-dlq`             |

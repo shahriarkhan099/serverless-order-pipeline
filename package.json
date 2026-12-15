@@ -7,6 +7,8 @@
   },
   "scripts": {
     "typecheck": "tsc",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
     "test": "node --env-file-if-exists=.env --import tsx --test --test-concurrency=1 --experimental-test-coverage --test-coverage-include=\"src/**/*.ts\" --test-coverage-exclude=\"src/bin/**\" --test-coverage-exclude=\"src/infrastructure/prisma/generated/**\" --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100 \"test/**/*.test.ts\"",
     "db:migrate": "prisma migrate deploy"
   },
@@ -15,6 +17,7 @@
   },
   "devDependencies": {
     "@types/node": "^24.19.5",
+    "prettier": "^3.10.3",
     "prisma": "^6.19.0",
     "tsx": "^4.23.16",
     "typescript": "~6.0.3"
