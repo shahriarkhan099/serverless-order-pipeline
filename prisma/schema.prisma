@@ -4,6 +4,7 @@ generator client {
   moduleFormat           = "esm"
   importFileExtension    = "js"
   generatedFileExtension = "ts"
+  previewFeatures        = ["partialIndexes"]
 }
 
 datasource db {
@@ -38,14 +39,19 @@ model Order {
 
 model Outbox {
   id          String    @id @default(uuid(7)) @db.Uuid
+  seq         BigInt    @default(autoincrement())
   aggregateId String    @map("aggregate_id") @db.Uuid
   type        String
   payload     Json
   createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   publishedAt DateTime? @map("published_at") @db.Timestamptz(3)
+  parkedAt    DateTime? @map("parked_at") @db.Timestamptz(3)
+  lastError   String?   @map("last_error")
   traceparent String?
   tracestate  String?
 
   @@index([publishedAt, id])
+  @@index([seq], map: "outbox_pending_seq", where: raw("published_at IS NULL AND parked_at IS NULL"))
+  @@index([aggregateId], map: "outbox_parked_aggregate", where: raw("parked_at IS NOT NULL"))
   @@map("outbox")
 }
