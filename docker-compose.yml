@@ -71,7 +71,7 @@ services:
       - "8000:8000"
 
   dynamodb-tables:
-    image: amazon/aws-cli:2.43.7
+    image: amazon/aws-cli:2.44.0
     depends_on:
       - dynamodb
     environment:
