@@ -60,7 +60,7 @@ services:
 
   # Local stand-in for the identity provider. Any client id gets a token whose subject is that id.
   identity:
-    image: ghcr.io/navikt/mock-oauth2-server:8.1.0
+    image: ghcr.io/navikt/mock-oauth2-server:8.1.1
     ports:
       - "8090:8080"
 
